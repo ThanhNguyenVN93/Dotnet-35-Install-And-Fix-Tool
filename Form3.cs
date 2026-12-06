@@ -101,7 +101,7 @@ namespace frmnet3._5fix
 
         private void BwDownloadAndInstall_RunWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
         {
-            installSuccess = (bool)e.Result;
+            installSuccess = !e.Cancelled && e.Error == null && e.Result is bool success && success;
 
             if (installSuccess)
             {
@@ -190,7 +190,11 @@ namespace frmnet3._5fix
 
                 using (Process process = Process.Start(psi))
                 {
-                    process.WaitForExit(300000); // Chờ tối đa 5 phút
+                    if (!process.WaitForExit(300000)) // Chờ tối đa 5 phút
+                    {
+                        try { process.Kill(); } catch { }
+                        return false;
+                    }
                     return process.ExitCode == 0 || process.ExitCode == 3010; // 3010 = restart required
                 }
             }

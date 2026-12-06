@@ -129,11 +129,13 @@ namespace frmnet3._5fix
                 // Windows 7: Major 6, Minor 1
                 if (major == 6 && minor == 1)
                 {
-                    isWindows7 = true;
                     if (!IsWindows7SP1OrLater())
                     {
-                        return HandleWindows7RTM();
+                        MessageBox.Show("Windows 7 without SP1 is not supported. Please install Windows 7 SP1 or later.", "Unsupported OS", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Application.Exit();
+                        return false;
                     }
+                    isWindows7 = true;
                 }
                 else
                 {
@@ -146,88 +148,6 @@ namespace frmnet3._5fix
             {
                 MessageBox.Show($"Error checking Windows version: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return true;
-            }
-        }
-
-        /// <summary>
-        /// Handles Windows 7 RTM: checks internet first, then routes to online (Form3) or offline (.bat) path.
-        /// </summary>
-        private bool HandleWindows7RTM()
-        {
-            bool hasInternet = IsInternetAvailable();
-
-            if (hasInternet)
-            {
-                // Online path: let user download KB via Form3
-                DialogResult result = MessageBox.Show(
-                    "Windows 7 without SP1 detected.\n\n" +
-                    "Internet connection found.\n\n" +
-                    "This tool will now download and install the required updates:\n" +
-                    "  • KB4474419 (SHA-2 compatibility)\n" +
-                    "  • KB4490628 (Servicing stack)\n\n" +
-                    "The system will restart automatically after installation.",
-                    "Windows 7 Update Required",
-                    MessageBoxButtons.OKCancel,
-                    MessageBoxIcon.Information);
-
-                if (result == DialogResult.Cancel)
-                {
-                    Application.Exit();
-                    return false;
-                }
-
-                Form3 form3 = new Form3();
-                form3.ShowDialog();
-                return false; // App will reload after restart
-            }
-            else
-            {
-                // Offline path: no internet, guide user to run the .bat bootstrap
-                string bootstrapPath = Path.Combine(Application.StartupPath, "win7rtm_bootstrap.bat");
-                bool batExists = File.Exists(bootstrapPath);
-
-                string message =
-                    "Windows 7 without SP1 detected.\n\n" +
-                    "No internet connection found.\n\n" +
-                    "You must install the following updates manually before using this tool:\n" +
-                    "  • KB4474419\n" +
-                    "  • KB4490628\n\n" +
-                    (batExists
-                        ? "A bootstrap script was found. Click OK to open the instructions."
-                        : "Please download the updates from another PC and transfer them via USB.");
-
-                MessageBox.Show(message, "No Internet - Manual Update Required",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-
-                if (batExists)
-                    Process.Start(bootstrapPath);
-
-                Application.Exit();
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Checks internet connectivity by pinging Microsoft DNS (8.8.8.8 / 208.67.222.222).
-        /// </summary>
-        private bool IsInternetAvailable()
-        {
-            try
-            {
-                using (var ping = new System.Net.NetworkInformation.Ping())
-                {
-                    var reply = ping.Send("8.8.8.8", 2000);
-                    if (reply.Status == System.Net.NetworkInformation.IPStatus.Success)
-                        return true;
-
-                    // Fallback: try Microsoft
-                    reply = ping.Send("208.67.222.222", 2000);
-                    return reply.Status == System.Net.NetworkInformation.IPStatus.Success;
-                }
-            }
-            catch
-            {
-                return false;
             }
         }
 
@@ -257,7 +177,7 @@ namespace frmnet3._5fix
 
             try
             {
-                await Task.Run(() =>
+                int exitCode = await Task.Run(() =>
                 {
                     var psi = new ProcessStartInfo
                     {
@@ -275,22 +195,20 @@ namespace frmnet3._5fix
                         p.WaitForExit();
                         return p.ExitCode;
                     }
-                }).ContinueWith(t =>
+                });
+
+                if (exitCode == 0)
                 {
-                    int exitCode = t.Result;
-                    if (exitCode == 0)
-                    {
-                        txterrors.AppendText("[✓] .NET 3.5 has been activated successfully.\r\n");
-                        MessageBox.Show("Installation successful!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        SetDotNetStatus(".NET Framework 3.5 is now installed.", Color.Green);
-                    }
-                    else
-                    {
-                        string hexError = "0x" + exitCode.ToString("X");
-                        txterrors.AppendText($"[Error] Error code: {hexError}. Attempting offline installation...\r\n");
-                        ExecuteOfflineInstall();
-                    }
-                }, TaskScheduler.FromCurrentSynchronizationContext());
+                    txterrors.AppendText("[✓] .NET 3.5 has been activated successfully.\r\n");
+                    MessageBox.Show("Installation successful!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    SetDotNetStatus(".NET Framework 3.5 is now installed.", Color.Green);
+                }
+                else
+                {
+                    string hexError = "0x" + exitCode.ToString("X");
+                    txterrors.AppendText($"[Error] Error code: {hexError}. Attempting offline installation...\r\n");
+                    await ExecuteOfflineInstall();
+                }
             }
             catch (Exception ex)
             {
@@ -311,7 +229,7 @@ namespace frmnet3._5fix
             label1.ForeColor = color;
         }
 
-        private void ExecuteOfflineInstall()
+        private async Task ExecuteOfflineInstall()
         {
             // Determine resource name based on Windows version and architecture
             string cabResourceName, cabFileName;
@@ -341,8 +259,7 @@ namespace frmnet3._5fix
 
             txterrors.AppendText($"[Info] File extracted to: {cabPath}\r\n");
 
-            // Fire and await from UI thread
-            _ = InstallOfflineNetFx3(cabPath);
+            await InstallOfflineNetFx3(cabPath);
         }
 
         private string ExtractCabFromResources(string resourceName, string fileName)
@@ -449,17 +366,18 @@ namespace frmnet3._5fix
                     txterrors.AppendText($"[{DateTime.Now:T}] [!] No specific error code found. Running generic fix...\r\n");
                     await FixErrorGeneric();
                 }
-                else if (errorCode.ToUpper() == "0x800F081F" || errorCode.ToUpper() == "0x800F0906")
+                else if (string.Equals(errorCode, "0x800F081F", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(errorCode, "0x800F0906", StringComparison.OrdinalIgnoreCase))
                 {
                     txterrors.AppendText($"[{DateTime.Now:T}] [*] Starting offline installation from Resources...\r\n");
                     await FixErrorOfflineInstall();
                 }
-                else if (errorCode.ToUpper() == "0x80070005")
+                else if (string.Equals(errorCode, "0x80070005", StringComparison.OrdinalIgnoreCase))
                 {
                     txterrors.AppendText($"[{DateTime.Now:T}] [*] Fixing access permission error (Access Denied)...\r\n");
                     await FixErrorAccessDenied();
                 }
-                else if (errorCode.ToUpper() == "0x80070422")
+                else if (string.Equals(errorCode, "0x80070422", StringComparison.OrdinalIgnoreCase))
                 {
                     txterrors.AppendText($"[{DateTime.Now:T}] [*] Restarting Windows Update Service...\r\n");
                     await FixErrorWindowsUpdateService();
@@ -503,7 +421,14 @@ namespace frmnet3._5fix
         private async Task FixErrorOfflineInstall()
         {
             txterrors.AppendText("[*] Starting offline installation...\r\n");
-            await InstallOfflineNetFx3(GetCabPath());
+            string cabPath = GetCabPath();
+            if (string.IsNullOrEmpty(cabPath))
+            {
+                txterrors.AppendText("[!] Failed to extract .cab file from Resources.\r\n");
+                MessageBox.Show("Error: Failed to extract CAB file from resources.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            await InstallOfflineNetFx3(cabPath);
         }
 
         private string GetCabPath()
